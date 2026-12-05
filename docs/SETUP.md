@@ -186,3 +186,63 @@ docker compose -f docker/docker-compose.yml exec train python checks/check_rende
 - The raw `r1.xml` has no actuators (`nu=0`). mjlab adds the motors in Python (`src/assets/robots/unitree_r1/r1_constants.py`), which is why the robot collapses in the render test.
 - MuJoCo-Warp warns: "MULTICCD is enabled, but the scene contains CCD pairs without multicontact support: [('CAPSULE', 'MESH')]. At most 1 contact will be generated for these pairs." This is about collision detection between capsule and mesh geoms in the raw model. Worth checking against the task's actual collision setup before training; not a setup problem.
 - VRAM free before training: 6.7 of 8.0 GiB (Windows was using less this time than in step 1).
+
+## Step 6: Smoke test and env-count sweep (2026-12-05)
+
+**Collision warning from step 5, checked:** the feet touch the ground through four 1 cm spheres and one flat box per foot (`src/assets/robots/unitree_r1/xmls/r1.xml:100-104`); sphere-plane and box-plane contacts are computed analytically, not by CCD. The capsule-mesh pairs in the warning are the hand capsules against body meshes, which only matter for self-collision detection. One contact point is enough there. No action needed.
+
+### What is measured and why
+
+`num_envs` is how many copies of the R1 are simulated in parallel on the GPU. Each PPO iteration collects 24 control steps from every copy, so 4096 envs give about 98k samples per iteration. More envs give more data per update at little extra time per iteration, until GPU memory runs out. The sweep finds the largest count that fits and the throughput at each count.
+
+### Tools
+
+- `checks/train_with_mem.py`: runs `scripts/train.py` unchanged, and on exit prints the process's own peak memory from PyTorch's caching allocator and Warp's memory pool. Needed because nvidia-smi under WSL cannot show per-process memory.
+- `checks/env_sweep.sh N1 N2 ...` (run on the WSL host): for each env count, trains `Unitree-R1-Flat` for 30 iterations through the wrapper, samples total GPU memory with nvidia-smi every 0.5 s, and averages "Steps per second" over the last 10 iterations. Output in `logs/sweep/` (`<N>.log`, `<N>.mem`, `summary.txt`).
+
+```bash
+ITERS=30 bash checks/env_sweep.sh 1024 2048 4096 6144 8192
+```
+
+### First attempt: discarded
+
+A training job from an unrelated project (JAX, `scripts/train_row.py`) was running on the same GPU. It allocates and frees memory in bursts, which made the memory readings meaningless and the throughput noisy (e.g. 2048 envs swinging between 13k and 41k steps/s). Those results are archived in `logs/sweep/contaminated/` and not used.
+
+### Clean results (GPU otherwise idle: 730 MiB used by Windows)
+
+| num_envs | Total GPU mem peak (MiB) | R1 process, from nvidia-smi delta (MiB) | Steps/s (mean last 10) | Iteration time | Result |
+|---|---|---|---|---|---|
+| 1024 | 2194 | ~1460 | 27,900 | 0.87 s | OK |
+| 2048 | 3294 | ~2560 | 48,300 | 1.00 s | OK |
+| 4096 | 5506 | ~4780 | 71,800 | 1.37 s | OK |
+| 6144 | 7697 | ~6970 | 82,100 | 1.79 s | OK, only ~450 MiB left of 8151 |
+| 8192 | 7790 at crash | — | — | — | **Failed** at startup: `Warp CUDA error 600: device not ready (in function wp_cuda_graph_create_exec)`. Out of memory while building the CUDA graph. |
+
+**Reading the table:**
+- Memory grows by about 1.1 GB per 1024 envs, plus a fixed ~0.35 GB (CUDA context, model, kernels).
+- Throughput keeps rising up to 6144, but with diminishing returns: 2048 to 4096 gives +49%, 4096 to 6144 only +14%.
+- **Largest env count that fits in 8 GB: 6144.** 8192 does not fit.
+- The in-process counters (`[MEM]` lines) report much less than the nvidia-smi delta (e.g. 1040 MiB vs ~4780 MiB at 4096). They only see PyTorch's cache and Warp's pool; Warp also allocates model and graph buffers outside its pool, and the CUDA context is not counted. With an idle GPU, the nvidia-smi delta is the number to trust. The counters are still useful as a relative check when something else is on the GPU.
+- Throughput was steady (within about 3%) at every size, unlike the contaminated attempt.
+
+### Env count for training: 4096 (recommended; final choice is the user's, at step 7)
+
+| Option | For | Against |
+|---|---|---|
+| 4096 | Matches Unitree's README default, so the baseline is comparable to upstream. About 2.6 GB of headroom, enough to absorb Windows using more VRAM (step 1 saw ~4 GB used by Windows). | 14% slower than 6144. |
+| 6144 | Fastest that fits (82k steps/s). | ~450 MiB headroom: if Windows or another app takes more VRAM mid-run, the run may crash or spill into system RAM and slow down. Also changes the PPO batch size from upstream's, which is a training change, not just a speed setting. |
+
+### Smoke run: 300 iterations at 4096 envs — PASSED
+
+```bash
+docker compose -f docker/docker-compose.yml exec train python checks/train_with_mem.py Unitree-R1-Flat \
+  --env.scene.num-envs=4096 --agent.max-iterations=300 --agent.run-name=r1flat_smoke_4096
+```
+
+Run directory: `logs/rsl_rl/r1_velocity/2026-12-05_15-45-21_r1flat_smoke_4096/`. Full stdout: `logs/sweep/smoke_4096.log`. Details in `docs/EXPERIMENTS.md`.
+
+- 300 iterations, 29.5M env steps, 7 min 03 s. Steady 69–72k steps/s, 1.38 s per iteration after the first.
+- No errors, no NaNs. Checkpoints saved at iterations 0, 100, 200, 299; `policy.onnx` exported automatically.
+- The policy is learning: mean episode length rose from 12 to 856 control steps (max 1000 = 20 s at 50 Hz), and the per-iteration fall count dropped from 40 to 1.2.
+
+**Step 6 gate passes.** Largest env count that fits: 6144 (82k steps/s). Recommended for training: 4096 (72k steps/s, ~2.6 GB headroom).

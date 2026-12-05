@@ -23,3 +23,13 @@ Each entry: symptom, cause, fix.
 **Tried:** Mesa's `d3d12` driver (OpenGL over DirectX, the mechanism WSLg uses). One-off container with the host's `libd3d12.so` and `libd3d12core.so` mounted into `/usr/lib/wsl/lib`, plus `GALLIUM_DRIVER=d3d12`, `LD_LIBRARY_PATH=/usr/lib/wsl/lib`, `MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA`. Result: `libEGL warning: egl: failed to create dri2 screen`, and MuJoCo's `GLContext` fails to initialize. MuJoCo's EGL backend asks for an EGL *device* display, which Mesa 23.2's d3d12 driver does not appear to support (not fully confirmed).
 
 **Fix / decision:** Accept CPU rendering. It is only used for videos; physics and the policy run on the GPU. No change to the image.
+
+## `Warp CUDA error 600: device not ready (in function wp_cuda_graph_create_exec)` at 8192 envs
+
+**When:** Step 6, env-count sweep, `--env.scene.num-envs=8192`.
+
+**Symptom:** Training fails before the first iteration with `RuntimeError: Graph creation error` and the Warp CUDA error above. Total GPU memory was 7790 of 8151 MiB at the time.
+
+**Cause:** GPU memory exhausted. MuJoCo-Warp captures each simulation step into a CUDA graph, and creating the executable graph needs extra memory on top of the simulation buffers. The error message says "device not ready" rather than "out of memory", which is misleading.
+
+**Fix:** Use fewer envs. On this 8 GB laptop GPU, 6144 is the largest that fits; 4096 is recommended for headroom.
