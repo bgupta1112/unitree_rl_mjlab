@@ -32,3 +32,19 @@ Runs live in `logs/rsl_rl/r1_velocity/<timestamp>_<run name>/` (TensorBoard even
 
   No video recorded: a 300-iteration policy is not expected to walk well.
 - **Takeaway:** pipeline works at 4096 envs: stable throughput, no numerical problems, and survival and velocity tracking clearly improving. Ready for the full baseline run (step 7).
+
+---
+
+## r1flat_baseline_v1_aborted (2026-12-05 12:13) — STOPPED BY USER at iteration 8
+
+- **Purpose:** setup step 7. Reference baseline: the untouched upstream task. Every later change is compared against this run.
+- **Git commit:** `02d6166` (upstream task code unchanged since `baseline-upstream`).
+- **Config diff from upstream defaults:** only `--env.scene.num-envs=4096` (the env count in Unitree's README). Max iterations 10001 (upstream default). Diff from `r1flat_smoke_4096`: no wrapper script, 10001 instead of 300 iterations.
+- **Command:**
+  ```bash
+  tmux new-session -d -s r1flat_baseline_v1 "docker compose -f docker/docker-compose.yml exec -T train python scripts/train.py Unitree-R1-Flat --env.scene.num-envs=4096 --agent.run-name=r1flat_baseline_v1 2>&1 | tee logs/r1flat_baseline_v1.log"
+  ```
+- **Expected duration:** 10001 iterations at about 1.38 s each = about 3.8 hours.
+- **Hypothesis:** Unitree tuned this task for deployment, so the policy should learn stable flat-ground walking that tracks commanded velocities, with episode length near the 1000-step maximum and falls near zero. Unknowns: gait quality (foot slip, jitter, arm motion) and robustness outside the trained randomization ranges.
+- **Result:** stopped at the user's request after 8 of 10001 iterations (about 1 minute of training). No usable policy. Run directory kept, renamed with an `_aborted` suffix: `logs/rsl_rl/r1_velocity/2026-12-05_18-13-27_r1flat_baseline_v1_aborted/`, log `logs/r1flat_baseline_v1_aborted.log`. Relaunched unchanged as `r1flat_baseline_v1` below.
+- **Takeaway:** none; the run was not evaluated.
