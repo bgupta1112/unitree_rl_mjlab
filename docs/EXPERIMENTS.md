@@ -48,3 +48,20 @@ Runs live in `logs/rsl_rl/r1_velocity/<timestamp>_<run name>/` (TensorBoard even
 - **Hypothesis:** Unitree tuned this task for deployment, so the policy should learn stable flat-ground walking that tracks commanded velocities, with episode length near the 1000-step maximum and falls near zero. Unknowns: gait quality (foot slip, jitter, arm motion) and robustness outside the trained randomization ranges.
 - **Result:** stopped at the user's request after 8 of 10001 iterations (about 1 minute of training). No usable policy. Run directory kept, renamed with an `_aborted` suffix: `logs/rsl_rl/r1_velocity/2026-12-05_18-13-27_r1flat_baseline_v1_aborted/`, log `logs/r1flat_baseline_v1_aborted.log`. Relaunched unchanged as `r1flat_baseline_v1` below.
 - **Takeaway:** none; the run was not evaluated.
+
+---
+
+## r1flat_baseline_v1 (started 2026-12-05 15:31 CST) — RUNNING
+
+- **Purpose:** setup step 7. Reference baseline: the untouched upstream task. Every later change is compared against this run.
+- **Git commit:** `4d99173` (upstream task code unchanged since `baseline-upstream`).
+- **Config diff from upstream defaults:** only `--env.scene.num-envs=4096`. Max iterations 10001 (upstream default). Same as `r1flat_baseline_v1_aborted`.
+- **Run directory:** `logs/rsl_rl/r1_velocity/2026-12-05_21-31-10_r1flat_baseline_v1/` (the timestamp is UTC: the container clock has no time zone set). Log: `logs/r1flat_baseline_v1.log`. tmux session: `r1flat_baseline_v1`.
+- **Command:**
+  ```bash
+  tmux new-session -d -s r1flat_baseline_v1 "docker compose -f docker/docker-compose.yml exec -T train python scripts/train.py Unitree-R1-Flat --env.scene.num-envs=4096 --agent.run-name=r1flat_baseline_v1 2>&1 | tee logs/r1flat_baseline_v1.log"
+  ```
+- **Early state (iteration 10):** 68k steps/s, 1.44 s per iteration, GPU at 6.0 GB total and 76 °C. Expected duration about 4 hours.
+- **Hypothesis:** Unitree tuned this task for deployment, so the policy should learn stable flat-ground walking that tracks commanded velocities, with episode length near the 1000-step maximum and falls near zero. Unknowns: gait quality (foot slip, jitter, arm motion) and robustness outside the trained randomization ranges.
+- **Result:** pending.
+- **Takeaway:** pending.
