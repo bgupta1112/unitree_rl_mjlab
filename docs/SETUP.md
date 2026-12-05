@@ -78,3 +78,80 @@ git tag -a baseline-upstream f954f6e -m "Untouched upstream unitree_rl_mjlab (un
 - R1 task config found at `src/tasks/velocity/config/r1/__init__.py`.
 - Upstream's `.gitignore` already ignores `logs`, `outputs` and `wandb`, so checkpoints stay out of git with no change.
 - Upstream's own docs live in `doc/` (setup guide: `doc/setup_en.md`). Our project docs live in `docs/`.
+
+## Step 4: Dockerfile and docker-compose.yml (2026-12-04)
+
+**Source of requirements:** upstream `doc/setup_en.md`, `setup.py`, `requirements/runtime.txt`.
+- Python 3.11 recommended (3.10–3.13 supported).
+- `pip install -e .` installs exact pins from `requirements/runtime.txt`, including `torch==2.9.1`, `torchvision==0.24.1`, `mjlab==1.6.0`, `mujoco==3.11.0`, `mujoco-warp==3.11.0`, `warp-lang==1.19.0`, `rsl-rl-lib==5.4.2`.
+- apt packages `libyaml-cpp-dev libboost-all-dev libeigen3-dev libspdlog-dev libfmt-dev` (these are for building the C++ deploy code in `deploy/`; training does not need them, but setup.md lists them, so they are included).
+- `scripts/train.py:169` already sets `MUJOCO_GL=egl` if unset.
+
+### docker/Dockerfile, line by line
+
+| Line | What it does and why |
+|---|---|
+| `FROM nvidia/cuda:12.8.1-base-ubuntu22.04` | Ubuntu 22.04 with the minimal CUDA 12.8 runtime pieces and NVIDIA container labels. `base` (not `runtime`/`devel`) because the PyTorch wheel bundles its own CUDA libraries (cuBLAS, cuDNN, ...) and Warp ships its own compiler; extra CUDA libraries in the image would be unused weight. 12.8 is the first CUDA with Blackwell (sm_120) support. |
+| `ENV DEBIAN_FRONTEND=noninteractive` | Stops apt from pausing to ask questions (e.g. time zone) during the build. |
+| `PYTHONUNBUFFERED=1` | Python prints immediately instead of buffering, so training logs appear live in `docker logs` and tmux. |
+| `PIP_NO_CACHE_DIR=1`, `PIP_DISABLE_PIP_VERSION_CHECK=1` | Don't keep downloaded wheels in the image (saves several GB); don't nag about pip updates. |
+| `apt-get install software-properties-common gpg-agent` + `add-apt-repository ppa:deadsnakes/ppa` | Ubuntu 22.04 ships Python 3.10. The deadsnakes PPA is the standard source for other Python versions on Ubuntu; we need 3.11 because upstream recommends it. |
+| `python3.11 python3.11-venv python3.11-dev` | The interpreter, the `venv` module, and headers for any package that compiles a C extension. |
+| `build-essential` | gcc/make. Triton (used by `torch.compile`) compiles a small C helper at runtime and fails without a compiler. |
+| `git` | mjlab/wandb record the git commit of each run; also lets us use git inside the container. |
+| `ffmpeg` | Encodes rollout videos to mp4. |
+| `tmux` | Lets long runs be started inside the container if needed. |
+| `libegl1 libgl1 libglvnd0` | OpenGL/EGL loader libraries. MuJoCo renders headless through EGL (`MUJOCO_GL=egl`); the NVIDIA EGL driver itself is injected from the host by the container toolkit. |
+| `libosmesa6` | CPU software renderer. Fallback (`MUJOCO_GL=osmesa`) in case GPU EGL is not available under WSL2. Slower, but renders. |
+| `libyaml-cpp-dev ... libfmt-dev` | The apt packages from upstream setup.md (C++ deploy code). |
+| `rm -rf /var/lib/apt/lists/*` | Deletes apt's package index to keep the image smaller. Done in the same `RUN` so the files never land in a layer. |
+| `git config --system --add safe.directory /workspace` | The repo is mounted from the host. Git refuses to work in a repo owned by a different user unless it is marked safe. |
+| `python3.11 -m venv /opt/venv` + `ENV PATH=/opt/venv/bin:$PATH` | An isolated Python environment. Putting it first on `PATH` means `python` and `pip` always mean the venv's, with no `activate` step. Plays the role of the conda env in setup.md. |
+| `pip install --upgrade pip==25.3` | A recent pip with full support for modern editable installs. Pinned so builds are reproducible. |
+| `pip install torch==2.9.1 torchvision==0.24.1 --index-url .../whl/cu128` | Installs the CUDA 12.8 build of exactly the torch version upstream pins. This must happen before `pip install -e .`: pip then sees `torch==2.9.1` is already satisfied (the `+cu128` local tag still matches `==2.9.1`) and keeps it, instead of pulling a different build. cu128 builds contain sm_120 kernels for Blackwell. |
+| `WORKDIR /workspace` | The repo's path inside the container. |
+| `COPY setup.py pyproject.toml MANIFEST.in` + `COPY requirements` | Copy only the files that define dependencies. Changing Python source does not invalidate this layer, so code edits never trigger a re-download of all packages. |
+| `mkdir -p src && touch src/__init__.py` | A stub package so the install succeeds without copying the real source. At runtime the real repo is mounted over `/workspace` and replaces the stub. |
+| `pip install -e . --config-settings editable_mode=compat` | Editable install of the repo per setup.md, with all pinned dependencies. `compat` mode adds `/workspace` to Python's path via a `.pth` file, so `import src...` reads whatever is mounted at `/workspace`: edits on the host take effect immediately, with no rebuild. |
+| `pip check` | Fails the build if any installed package has a broken or conflicting dependency. |
+| `ARG UID/GID` + `groupadd`/`useradd ... dev` + `USER dev` | Runs as a normal user with the same UID as the WSL user (1000). Without this, files the container writes into the mounted repo (logs, checkpoints, videos) would be owned by root on the host. |
+| `mkdir -p /home/dev/.cache && chown ...` | Cache directory for Warp's compiled kernels, owned by `dev` so the named volume mounted there is writable. |
+| `CMD ["sleep", "infinity"]` | Keeps the container running idle so we `exec` commands into it. |
+
+### docker/docker-compose.yml
+
+| Setting | Why |
+|---|---|
+| `build.context: ..`, `dockerfile: docker/Dockerfile` | Build from the repo root so `COPY setup.py ...` can see repo files. |
+| `args: UID/GID` | Passes the host UID into the image (defaults to 1000). |
+| `image: humanoid-rl:cu128` | Name for the built image. |
+| `volumes: ..:/workspace` | Mounts the repo into the container. Code, logs and checkpoints live on the host's Linux filesystem; the container is disposable. |
+| `volumes: cache:/home/dev/.cache` | Named volume for Warp's kernel cache. Warp compiles GPU kernels on first use (can take minutes); keeping the cache across container restarts avoids recompiling. |
+| `MUJOCO_GL: egl` | Tells MuJoCo to render headless on the GPU through EGL; there is no display in the container. |
+| `NVIDIA_DRIVER_CAPABILITIES: compute,utility,graphics` | Which host driver libraries the toolkit injects. `compute` = CUDA, `utility` = nvidia-smi, `graphics` = OpenGL/EGL (needed for rendering). The base image's default omits `graphics`. |
+| `shm_size: 2gb` | Size of `/dev/shm`. Docker's default is 64 MB, which can crash PyTorch when processes share tensors. 2 GB is plenty for single-process training, and WSL has only 7 GB RAM in total. |
+| `ports: 6006, 8080` | TensorBoard and the viser web viewer used by `play.py`. WSL2 forwards these to Windows, so `http://localhost:6006` works in a Windows browser. |
+| `deploy.resources.reservations.devices` (driver nvidia, all GPUs) | The compose equivalent of `docker run --gpus all`. |
+| `init: true` | Runs a tiny init process as PID 1 so Ctrl-C and `docker stop` signals reach Python and zombie processes get cleaned up. |
+| `restart: unless-stopped` | Container comes back after a WSL restart, until we stop it by hand. |
+
+**Usage:**
+```bash
+docker compose -f docker/docker-compose.yml up -d --build   # build and start
+docker compose -f docker/docker-compose.yml exec train bash # shell inside
+docker compose -f docker/docker-compose.yml down            # stop and remove container (volumes kept)
+```
+
+**Build command:**
+```bash
+docker compose -f docker/docker-compose.yml build --progress=plain
+```
+
+**Result (PASSED):**
+- Build took about 7 minutes on first run (most of it downloading torch and writing the image layers). `pip check`: "No broken requirements found."
+- Image `humanoid-rl:cu128`: 15.6 GB on disk (5.15 GB compressed content). Mostly PyTorch's bundled CUDA libraries.
+- Inside the container (`docker compose -f docker/docker-compose.yml up -d`, then `exec train ...`):
+  - user `dev`, Python 3.11.18
+  - `torch 2.9.1+cu128`, `torch.version.cuda == 12.8` (the cu128 build survived `pip install -e .`)
+  - `import src` resolves to `/workspace/src/__init__.py`, the mounted repo, not the build-time stub. Editable install works.
+  - `mujoco 3.11.0`, `warp 1.19.0`, `mjlab` imports.

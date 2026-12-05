@@ -1,0 +1,38 @@
+# Start:   docker compose -f docker/docker-compose.yml up -d --build
+# Use:     docker compose -f docker/docker-compose.yml exec train <cmd>
+# Explained in docs/SETUP.md, step 4.
+
+name: humanoid-rl
+
+services:
+  train:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        UID: ${UID:-1000}
+        GID: ${GID:-1000}
+    image: humanoid-rl:cu128
+    working_dir: /workspace
+    volumes:
+      - ..:/workspace
+      - cache:/home/dev/.cache
+    environment:
+      MUJOCO_GL: egl
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,graphics
+    shm_size: 2gb
+    ports:
+      - "6006:6006"   # TensorBoard
+      - "8080:8080"   # viser web viewer (play.py)
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    init: true
+    restart: unless-stopped
+
+volumes:
+  cache:
