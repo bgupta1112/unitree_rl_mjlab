@@ -155,3 +155,34 @@ docker compose -f docker/docker-compose.yml build --progress=plain
   - `torch 2.9.1+cu128`, `torch.version.cuda == 12.8` (the cu128 build survived `pip install -e .`)
   - `import src` resolves to `/workspace/src/__init__.py`, the mounted repo, not the build-time stub. Editable install works.
   - `mujoco 3.11.0`, `warp 1.19.0`, `mjlab` imports.
+
+## Step 5: GPU and rendering checks inside the container (2026-12-04) — PASSED (rendering on CPU)
+
+The checks live in `checks/` so they can be re-run after any change to the image or driver:
+- `checks/check_gpu.py`: PyTorch CUDA, Warp, and MuJoCo-Warp stepping the R1 model on the GPU.
+- `checks/check_render.py`: drops the (unactuated) R1 onto a floor for 3 s and writes `logs/env_check/render_<backend>.mp4`.
+
+**Commands:**
+```bash
+docker compose -f docker/docker-compose.yml exec train python checks/check_gpu.py
+docker compose -f docker/docker-compose.yml exec train python checks/check_render.py
+```
+
+**Results:**
+
+| Gate | Result |
+|---|---|
+| `torch.cuda.is_available()` | True. torch 2.9.1+cu128, CUDA 12.8 |
+| Device capability | (12, 0), RTX 5060 Laptop GPU. torch's compiled archs include `sm_120`, so it runs native Blackwell kernels. A 2048x2048 matmul on the GPU succeeds. |
+| Warp on cuda:0 | Warp 1.19.0 initializes `cuda:0` (sm_120) and runs a test kernel correctly. |
+| MuJoCo-Warp | Steps 1024 parallel copies of the R1 model for 200 steps (about 25k physics steps/s). This is a smoke test, not a speed benchmark: it launches every step separately, while mjlab captures steps into CUDA graphs. Step 6 measures real training speed. |
+| Headless rendering | Works. 89 frames at 640x480 written to mp4, frame shows the robot on the floor. **But rendering runs on the CPU** (`GL_RENDERER = llvmpipe`), at about 7.7 fps. |
+
+**Why rendering is on the CPU:** NVIDIA does not ship its EGL (headless OpenGL) library for WSL2. With `MUJOCO_GL=egl`, the EGL loader finds only Mesa, and Mesa falls back to `llvmpipe`, its CPU software renderer. The GPU route that exists in WSL2 (Mesa's `d3d12` driver, which translates OpenGL to DirectX) was tried and fails for headless EGL (see TROUBLESHOOTING.md).
+
+**Why that is acceptable:** rendering is used only to write videos (`play.py`, optional video during training). Physics simulation and the policy run on the GPU through Warp and PyTorch, which are unaffected. A 10 s rollout video costs about 40 s of CPU time. If a future task needs fast rendering, run it on a native Linux machine with an NVIDIA driver.
+
+**Other observations:**
+- The raw `r1.xml` has no actuators (`nu=0`). mjlab adds the motors in Python (`src/assets/robots/unitree_r1/r1_constants.py`), which is why the robot collapses in the render test.
+- MuJoCo-Warp warns: "MULTICCD is enabled, but the scene contains CCD pairs without multicontact support: [('CAPSULE', 'MESH')]. At most 1 contact will be generated for these pairs." This is about collision detection between capsule and mesh geoms in the raw model. Worth checking against the task's actual collision setup before training; not a setup problem.
+- VRAM free before training: 6.7 of 8.0 GiB (Windows was using less this time than in step 1).
