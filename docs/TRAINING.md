@@ -4,7 +4,7 @@ How to train, monitor, play back and export policies. All commands run from the 
 
 ## Current best run
 
-None yet. First full run in progress: `r1flat_baseline_v1` (see EXPERIMENTS.md).
+`r1flat_baseline_v1`, iteration 10000 (untouched upstream task, 4096 envs). Checkpoint: `logs/rsl_rl/r1_velocity/2026-12-06_00-53-13_r1flat_baseline_v1_resume6900/model_10000.pt`, ONNX: `policy.onnx` in the same folder. Video: `logs/videos/r1flat_baseline_v1_iter10000.mp4`. See EXPERIMENTS.md.
 
 ## Start the container
 
@@ -47,10 +47,28 @@ Stop a run early: `tmux attach -t <run_name>` then Ctrl-c. The latest saved chec
 ```bash
 docker compose -f docker/docker-compose.yml exec train python scripts/play.py Unitree-R1-Flat \
   --checkpoint-file logs/rsl_rl/r1_velocity/<run_dir>/model_<iter>.pt \
-  --num-envs 1 --video --video-length 500
+  --num-envs 1 --video True --video-length 500 --viewer viser
 ```
 
 Rendering runs on the CPU under WSL2 (setup step 5), so a video takes several times longer than real time.
+
+## Summarize curves
+
+```bash
+docker compose -f docker/docker-compose.yml exec train python checks/summarize_run.py <run_dir> [<resumed_run_dir>] --every 1000 --csv logs/<run_name>_curves.csv
+```
+
+Merges TensorBoard scalars from one or more run folders (a resumed run continues the iteration numbers) and prints each metric at every 1000 iterations.
+
+## Resume after a crash
+
+```bash
+docker compose -f docker/docker-compose.yml exec train python scripts/train.py Unitree-R1-Flat --env.scene.num-envs=4096 \
+  --agent.run-name=<name>_resume<iter> --agent.resume=True --agent.load-run=<original run folder name> \
+  --agent.load-checkpoint=model_<iter>.pt --agent.max-iterations=<10001 - iter>
+```
+
+`--agent.max-iterations` counts iterations from the checkpoint. The curriculum step counter is restored from the checkpoint. Check the checkpoint is not 0 bytes first.
 
 ## Export
 

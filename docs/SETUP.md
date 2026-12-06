@@ -246,3 +246,9 @@ Run directory: `logs/rsl_rl/r1_velocity/2026-12-05_15-45-21_r1flat_smoke_4096/`.
 - The policy is learning: mean episode length rose from 12 to 856 control steps (max 1000 = 20 s at 50 Hz), and the per-iteration fall count dropped from 40 to 1.2.
 
 **Step 6 gate passes.** Largest env count that fits: 6144 (82k steps/s). Recommended for training: 4096 (72k steps/s, ~2.6 GB headroom).
+
+## Step 7: Full baseline run (2026-12-05) — PASSED
+
+Upstream `Unitree-R1-Flat`, unchanged, 4096 envs, 10001 iterations, launched in tmux with stdout in `logs/`. Interrupted once at iteration 7004 by a WSL restart (TROUBLESHOOTING.md) and resumed from `model_6900.pt`. Finished at iteration 10000 after about 4 hours of training. Rollout video recorded: `logs/videos/r1flat_baseline_v1_iter10000.mp4`. Full results in EXPERIMENTS.md (`r1flat_baseline_v1`); how to train, resume, summarize and play back in TRAINING.md.
+
+**Setup is complete.**
