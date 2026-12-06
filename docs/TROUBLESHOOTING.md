@@ -33,3 +33,11 @@ Each entry: symptom, cause, fix.
 **Cause:** GPU memory exhausted. MuJoCo-Warp captures each simulation step into a CUDA graph, and creating the executable graph needs extra memory on top of the simulation buffers. The error message says "device not ready" rather than "out of memory", which is misleading.
 
 **Fix:** Use fewer envs. On this 8 GB laptop GPU, 6144 is the largest that fits; 4096 is recommended for headroom.
+
+## Training killed by a WSL restart (r1flat_baseline_v1, 2026-12-05 18:15)
+
+**Symptom:** The baseline run stopped at iteration 7004 of 10001. The tmux session was gone, the GPU idle, `uptime` showed WSL had been up only 12 minutes, and `last -x` recorded the tmux session as `crash` at 18:15 followed by a new boot at 18:16. `model_7000.pt` is 0 bytes: the restart happened while it was being written.
+
+**Cause:** The WSL virtual machine was stopped from the Windows side. The WSL journal (`journalctl -b -1`) ends abruptly at 18:15:26 with no shutdown sequence and no Linux out-of-memory messages, so Linux did not shut itself down. Exact Windows-side trigger not confirmed. It happened shortly after the laptop was going to be unplugged from power; candidates are Windows sleep/hibernate on battery, a Windows update restart, or a WSL crash. (Unrelated noise in the same log: `wsl-pro.service` restart loop and `UtilAcceptVsock` messages, which are harmless.)
+
+**Fix:** Resume from the last complete checkpoint (`model_6900.pt`). Checkpoints are saved every 100 iterations, so at most about 2.5 minutes of training is lost. Keep the laptop plugged in during long runs. Before resuming, check that a checkpoint file is not 0 bytes.
